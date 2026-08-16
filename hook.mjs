@@ -63,6 +63,10 @@ import {
 import { resolveEdgeAttribution, readPreRecallFileEdges } from './lib/edge-attribution.mjs';
 import { extractTailAssistantText, extractStructuredSummary } from './lib/summary-extractor.mjs';
 import { searchRelevantMemories, formatMemoryLine, selectImperativeLesson } from './hook-memory.mjs';
+// REQUIRE_SIGNAL parity: the parallel injector gates on the same
+// hasExplicitSignal the script path uses — imported, not duplicated. The
+// script's main() is CLI-guarded so this import is side-effect free.
+import { hasExplicitSignal } from './scripts/user-prompt-search.js';
 import { searchInjectableEvents, renderInjectableEvent } from './lib/events-injection.mjs';
 import { formatTaskImperative } from './lib/task-imperative.mjs';
 import { recordSkillAdoption, gcOldShadowShards } from './registry-recommend.mjs';
@@ -1671,7 +1675,15 @@ async function handleUserPrompt() {
         : null;
       const contextExclude = imperativePick ? [...keyContextIds, imperativePick.id] : keyContextIds;
 
-      const memories = searchRelevantMemories(db, promptText, project, contextExclude);
+      // Presence gate (REQUIRE_SIGNAL parity with scripts/user-prompt-search.js):
+      // the parallel injector searched EVERY prompt while the script path gated on
+      // hasExplicitSignal — same session, two different noise floors, and the
+      // ungated path is what put the same recent-5 block on unrelated prompts.
+      // Default ON; CLAUDE_MEM_UPS_REQUIRE_SIGNAL=0 restores always-search.
+      const requireSignal = process.env.CLAUDE_MEM_UPS_REQUIRE_SIGNAL !== '0';
+      const memories = requireSignal && !hasExplicitSignal(promptText)
+        ? []
+        : searchRelevantMemories(db, promptText, project, contextExclude);
       if (memories.length > 0) {
         const lines = ['<memory-context relevance="high">'];
         for (const m of memories) lines.push(formatMemoryLine(m));
