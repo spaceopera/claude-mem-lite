@@ -714,28 +714,36 @@ async function handleStop() {
       // applyCitationDecay checks separately.
       try {
         if (transcriptPath && !process.env.CLAUDE_MEM_NO_CITATION_TRACK) {
-          const ids = extractCitationsFromTranscript(transcriptPath);
-          if (ids.size > 0) {
-            const n = bumpCitationAccess(db, ids, project);
-            debugLog('DEBUG', 'handleStop', `citations: ${ids.size} ids scanned, ${n} obs bumped`);
+          // Compute OUR injected ids ONCE — shared by the P4 access bump below
+          // and the v32 citation-decay loop. A #NN token in assistant text is a
+          // CITATION only if it echoes an id we actually injected this session;
+          // the old bare-regex scan credited every #NN-shaped token in assistant
+          // text (fenced examples, echoed context) — measured ~20x inflation
+          // (obs#1 access 2297 / cited 832 vs ~36 injected).
+          // mainOnly: the decay denominator must use the same thread filter as
+          // the citedMain numerator below — an obs injected only inside a
+          // subagent (sidechain) would enter the denominator but never the
+          // numerator and streak-demote despite being used there.
+          const injected = extractAllInjected(transcriptPath, { mainOnly: true });
+
+          // P4: bump access_count for cited ∩ injected only.
+          const citedAll = extractCitationsFromTranscript(transcriptPath);
+          const citedOwn = new Set([...citedAll].filter((id) => injected.has(id)));
+          if (citedOwn.size > 0) {
+            const n = bumpCitationAccess(db, citedOwn, project);
+            debugLog('DEBUG', 'handleStop', `citations: ${citedOwn.size} cited (∩ ${injected.size} injected), ${n} obs bumped`);
           }
 
-          // v32 citation-decay: tighter feedback loop on top of P4. Re-scan
-          // transcript with main-thread filter, extract injected IDs from BOTH
-          // surfaces (PTR + UserPromptSubmit <memory-context>) via extractAllInjected,
-          // then mutate importance/streak per applyCitationDecay's contract.
-          // Cheap (file still in OS cache).
+          // v32 citation-decay: tighter feedback loop on top of P4, reusing the
+          // `injected` set computed above (one transcript walk for both loops).
+          // Mutates importance/streak per applyCitationDecay's contract.
           //
           // v34.x: pre-v34 this only saw pre-tool-recall injections, leaving the
           // UPS surface (highest-volume — all decision-type FTS hits) starved.
           // Union closed by extractAllInjected — one integration point so the
           // contract test in tests/citation-tracker-userprompt.test.mjs covers it.
           try {
-            // mainOnly: the injected denominator must use the same thread
-            // filter as citedMain (the numerator, below) — an obs injected only
-            // inside a subagent (sidechain) would otherwise enter the denominator
-            // but never the numerator and streak-demote despite being used there.
-            const injected = extractAllInjected(transcriptPath, { mainOnly: true });
+            // v32 decay reuses `injected` from above (single transcript walk).
             // P5 ①: cite-back signals — observations whose warned file the agent
             // edited this session. Union into injected so they're resolved (they
             // were injected via pre-tool-recall) and, below, into cited so the
